@@ -30,8 +30,8 @@ Reference images are sent in order before the prompt text. Name each one's role 
 
 | Model ID | Name | Capabilities | Notes |
 |----------|------|-------------|-------|
-| `gemini-nano-banana-3` | Nano Banana 3 (stable, 2026-12-08) | create, edit, mask, transparent, 8K | ~$0.034/img 1K, ~$0.05 2K, ~$0.113 4K, ~$0.34 8K. Refs: 4 character + 10 object, no style slot. Thinking on by default. |
-| `gemini-3-pro-image` | Nano Banana Pro (stable) | create, edit | Default for create + edit. ~$0.134/img (1K/2K). 14 refs: 5 character, 6 object, 3 style. |
+| `gemini-nano-banana-3` | Nano Banana 3 (stable, 2026-12-08) | create, edit, mask, transparent, 8K | **Default for create + edit.** ~$0.034/img 1K, ~$0.05 2K, ~$0.113 4K, ~$0.34 8K. Refs: 4 character + 10 object, no style slot. Thinking on by default. |
+| `gemini-3-pro-image` | Nano Banana Pro (stable) | create, edit | Previous default. ~$0.134/img (1K/2K). 14 refs: 5 character, 6 object, 3 style. |
 | `gemini-nano-banana-2.1` | Nano Banana 2.1 | create, edit | GA 2026-10-06. ~$0.034/img at 1K. Cheaper fallback. |
 | `gemini-3.1-flash-image` | Nano Banana 2 | create, edit | Flash tier; reported shutdown 2026-10-29 (unconfirmed). |
 | `gemini-3-pro-image-preview` | Nano Banana Pro (preview) | create, edit | Deprecated; use `gemini-3-pro-image`. |

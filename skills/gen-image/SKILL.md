@@ -1,6 +1,6 @@
 ---
 name: gen-image
-description: Generate or edit images using AI image models. Currently supports Google Gemini (Nano Banana Pro for creation and editing with reference images; Nano Banana 3 for hard-mask edits, transparent PNGs and 8K). Provider-agnostic design. Use for image generation, visual content creation, or image editing tasks.
+description: Generate or edit images using AI image models. Currently supports Google Gemini (Nano Banana 3 by default for creation and editing with reference images, hard-mask edits, transparent PNGs and 8K; Nano Banana Pro on request). Provider-agnostic design. Use for image generation, visual content creation, or image editing tasks.
 argument-hint: "[create|edit] [prompt or options]"
 allowed-tools:
   - Bash
@@ -22,8 +22,9 @@ API calls consume Google AI credits (Pro ~$0.134/img; Nano Banana 3 and 2.1 ~$0.
 ## Variables
 
 GI_CLI: python3 ./gemini-image.py                     # Path to the Gemini image CLI
-DEFAULT_CREATE_MODEL: gemini-3-pro-image              # Nano Banana Pro (stable). Best quality + character/text fidelity. Cheaper fallback: --model gemini-nano-banana-2.1
-DEFAULT_EDIT_MODEL: gemini-3-pro-image                # Nano Banana Pro. Edits keep the 4:3 frame (pass --size to change)
+DEFAULT_CREATE_MODEL: gemini-nano-banana-3           # Nano Banana 3 (stable, default since 2026-12-10). Refs: up to 4 character + 10 object, no style slot
+DEFAULT_EDIT_MODEL: gemini-nano-banana-3             # Nano Banana 3. Edits keep the input's aspect ratio (pass --size to change)
+ALT_MODEL: gemini-3-pro-image                         # Nano Banana Pro (~4x the price): use when you need 5 character refs or a separate style slot
 REFS: --ref <img> (repeatable, max 14)                # Reference images sent as Image 1..N; name each one's role in the prompt
 IMAGE_SIZE: --image-size 1K|2K|4K|8K                  # Default 1K. 8K = Nano Banana 3 only
 FEATURE_MODEL: gemini-nano-banana-3                   # Picked automatically for --mask and --transparent
@@ -64,7 +65,7 @@ DEFAULT_SIZE: 1280x960                                 # 4:3 landscape. Override
    - IF: no `--size` → uses DEFAULT_SIZE
    - IF: no `--output` → saves as `output.png` in current directory
    - IF: safety filter triggers (empty response) → rephrase prompt to be more specific, less ambiguous
-   - IF: rate limit (429) → wait and retry. retry once, or fall back to --model gemini-nano-banana-2.1
+   - IF: rate limit (429) → wait and retry. retry once, or fall back to --model gemini-3-pro-image
    - Enrich vague prompts with specific details (style, lighting, composition, colors) before calling the API
    - Example: `<GI_CLI> create "a watercolor painting of a mountain lake at sunset" --output lake.png`
    - Example: `<GI_CLI> create "pixel art treasure chest, 32x32 sprite" --size 1024x1024 --output chest.png`

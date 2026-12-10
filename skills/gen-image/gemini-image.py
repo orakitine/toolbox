@@ -33,13 +33,13 @@ MODELS = {
         "name": "Nano Banana 3",
         "api": "gemini",
         "capabilities": ["create", "edit", "mask", "transparent", "8K"],
-        "notes": "Stable (2026-12-08). Same price as 2.1 (~$0.034/img 1K, ~$0.05 2K, $0.34 8K). Only model with hard-mask edits (edit --mask), native transparent PNGs (--transparent) and 8K. Refs: up to 4 character + 10 object, no style slot. Not yet A/B-tested against Pro for art style.",
+        "notes": "Stable (2026-12-08). Same price as 2.1 (~$0.034/img 1K, ~$0.05 2K, $0.34 8K). Only model with hard-mask edits (edit --mask), native transparent PNGs (--transparent) and 8K. Refs: up to 4 character + 10 object, no style slot. Default for create + edit since 2026-12-10 (more detail than Pro in a 5-image A/B; Pro kept the edge on covers and mood).",
     },
     "gemini-3-pro-image": {
         "name": "Nano Banana Pro (Gemini 3 Pro Image)",
         "api": "gemini",
         "capabilities": ["create", "edit"],
-        "notes": "Stable. Top-tier quality, best character/text consistency. Up to 14 refs (5 character, 6 object, 3 style). ~$0.134/img at 1K or 2K. Default for create + edit.",
+        "notes": "Stable. Previous default (until 2026-12-10). Up to 14 refs (5 character, 6 object, 3 style). ~$0.134/img at 1K or 2K. Use via --model when you need 5 character refs or a separate style slot, or for moody low-light scenes.",
     },
     "gemini-nano-banana-2.1": {
         "name": "Nano Banana 2.1",
@@ -69,8 +69,8 @@ MODELS = {
 # Imagen 4 (imagen-4.0-*) was shut down in 2026; call_imagen is kept only for
 # any future :predict model passed explicitly via --model.
 
-DEFAULT_CREATE_MODEL = "gemini-3-pro-image"
-DEFAULT_EDIT_MODEL = "gemini-3-pro-image"
+DEFAULT_CREATE_MODEL = "gemini-nano-banana-3"
+DEFAULT_EDIT_MODEL = "gemini-nano-banana-3"
 # Masked edits and transparent output exist only on Nano Banana 3, so those
 # flags switch to it automatically unless --model names another model.
 FEATURE_MODEL = "gemini-nano-banana-3"
@@ -451,6 +451,9 @@ def cmd_create(flags, positional):
     if transparent:
         require_capability(model, "transparent", "--transparent")
     image_size = resolve_image_size(flags, model)
+    if model == FEATURE_MODEL and len(refs) > 4:
+        print(f"Note: {model} takes up to 4 character refs + 10 object refs (no style slot). "
+              f"You sent {len(refs)}; make sure no more than 4 are character sheets.", file=sys.stderr)
     size = flags.get("size", "1280x960")
     output = flags.get("output", "output.png")
     w, h = parse_size(size)
@@ -732,10 +735,10 @@ Global flags:
   --json                          Output raw JSON
 
 Defaults:
-  create model: gemini-3-pro-image (Nano Banana Pro, stable)
-  edit model:   gemini-3-pro-image (Nano Banana Pro, stable)
-  mask/transparent model: gemini-nano-banana-3
-  fallback:     gemini-nano-banana-2.1 (pass via --model)
+  create model: gemini-nano-banana-3 (Nano Banana 3, stable)
+  edit model:   gemini-nano-banana-3 (also used for --mask / --transparent)
+  alternatives: gemini-3-pro-image (Nano Banana Pro: 5 character refs + style slot),
+                gemini-nano-banana-2.1 (pass via --model)
   size:         1280x960 for create; edits keep the input's aspect ratio
   output:       output.png (create) / edited.png (edit) / mask.png (mask)
 
