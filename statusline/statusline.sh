@@ -5,16 +5,27 @@
 # Reads a single JSON object from stdin (see Claude Code statusLine docs for
 # the schema) and prints ONE line of status information:
 #
-#   1. Model display name
-#   2. Current directory (abbreviated with ~)
-#   3. Git branch + dirty marker "*" (only shown inside a git repo)
-#   4. Context-window usage %, color-coded: green <50%, yellow 50-80%, red >80%
-#   5. 5-hour rate-limit usage % + time-to-reset, same green/yellow/red scheme
-#   6. 7-day (weekly) rate-limit usage % + reset date, same color scheme
+#   1. Session name (when the session has one), bold
+#   2. Model display name + effort level, and a fast-mode marker
+#   3. Current directory (abbreviated with ~)
+#   4. Git branch + dirty marker "*" (only shown inside a git repo)
+#   5. Context tokens in use / window size, colored by Claude Code's own
+#      context percentage: green <50%, yellow 50-80%, red >80%
+#   6. Prompt-cache time left before it expires ("cache 47m"), red when cold
+#   7. 5-hour rate-limit % + time-to-reset (only when the account has one)
+#   8. Weekly rate-limit % + reset time, plus per-model weekly limits
+#      (e.g. "Fable:5%") read from a usage cache file, see below
+#
+# Per-model weekly limits are not in the statusLine JSON. They come from the
+# same usage endpoint `/usage` reads. This script never calls the network: it
+# reads a cache file of that endpoint's JSON (STATUSLINE_USAGE_CACHE, default
+# $TMPDIR/claude-pool-cache.json). When the cache is older than 5 minutes and
+# STATUSLINE_USAGE_REFRESH names a command, that command is started detached
+# in the background to rewrite the cache (at most once every 2 minutes). With
+# no cache file the per-model part is simply left out.
 #
 # JSON parsing prefers `jq` (fast) and falls back to `python3` if jq isn't
-# installed. No network calls are made; this is designed to stay well under
-# the 100ms budget on a typical machine.
+# installed. Designed to stay well under the 100ms budget.
 
 input="$(cat)"
 
@@ -52,7 +63,7 @@ color_for_pct() {
 # ---------------------------------------------------------------------------
 # Parse the fields we need out of stdin JSON in a single pass (avoids
 # spawning jq/python3 more than once, which matters for latency).
-# Fields, tab-separated: model_display, current_dir, ctx_used_pct,
+# Fields, unit-separator (0x1f) separated: model_display, current_dir, ctx_used_pct,
 # five_hour_used_pct, five_hour_resets_at, seven_day_used_pct,
 # seven_day_resets_at
 # ---------------------------------------------------------------------------
@@ -69,8 +80,15 @@ if command -v jq >/dev/null 2>&1; then
       (.rate_limits.five_hour.used_percentage // "" | tostring),
       (.rate_limits.five_hour.resets_at | epoch),
       (.rate_limits.seven_day.used_percentage // "" | tostring),
-      (.rate_limits.seven_day.resets_at | epoch)
-    ] | @tsv
+      (.rate_limits.seven_day.resets_at | epoch),
+      (.session_name // ""),
+      (.effort.level // ""),
+      (if .fast_mode == true then "1" else "" end),
+      (.context_window.total_input_tokens // "" | tostring),
+      (.context_window.context_window_size // "" | tostring),
+      (if .prompt_cache == null then "" elif .prompt_cache.warm == true then "1" else "0" end),
+      (.prompt_cache.expires_at | epoch)
+    ] | map(gsub("\u001f"; " ")) | join("\u001f")
   ')"
 else
   # Fallback for machines without jq: same extraction logic in python3.
@@ -113,12 +131,47 @@ def epoch(v):
 def s(v):
     return "" if v is None else str(v)
 
-print("\t".join([model, cwd, s(used_pct), s(five_used), s(epoch(five_resets)),
-                 s(seven_used), s(epoch(seven_resets))]))
+pc = g(data, "prompt_cache")
+warm = "" if not isinstance(pc, dict) else ("1" if pc.get("warm") else "0")
+print("\x1f".join(str(x).replace("\x1f", " ") for x in [model, cwd, s(used_pct), s(five_used), s(epoch(five_resets)),
+                 s(seven_used), s(epoch(seven_resets)),
+                 s(g(data, "session_name")), s(g(data, "effort", "level")),
+                 "1" if g(data, "fast_mode") is True else "",
+                 s(g(data, "context_window", "total_input_tokens")),
+                 s(g(data, "context_window", "context_window_size")),
+                 warm, s(epoch(g(data, "prompt_cache", "expires_at")))]))
 ')"
 fi
 
-IFS=$'\t' read -r model_display cur_dir ctx_used_pct five_used_pct five_resets_at seven_used_pct seven_resets_at <<< "$parsed"
+# Fields are split on the ASCII unit separator, not a tab: tab is IFS
+# whitespace, so bash collapses consecutive tabs and every field after an
+# empty one (e.g. a missing 5-hour limit) shifted left by one.
+IFS=$'\x1f' read -r model_display cur_dir ctx_used_pct five_used_pct five_resets_at seven_used_pct seven_resets_at \
+  session_name effort_level fast_mode ctx_tokens ctx_size cache_warm cache_expires_at <<< "$parsed"
+
+BOLD=$'\033[1m'
+now_epoch="$(date +%s)"
+
+# "339k", "1M", "1.5M": compact token counts for the context segment.
+fmt_tokens() {
+  local n="$1"
+  case "$n" in ''|*[!0-9]*) return ;; esac
+  if [ "$n" -ge 1000000 ]; then
+    local whole=$(( n / 1000000 )) tenth=$(( (n % 1000000) / 100000 ))
+    if [ "$tenth" -eq 0 ]; then printf '%sM' "$whole"; else printf '%s.%sM' "$whole" "$tenth"; fi
+  elif [ "$n" -ge 1000 ]; then
+    printf '%sk' "$(( (n + 500) / 1000 ))"
+  else
+    printf '%s' "$n"
+  fi
+}
+
+# "Fri 2am": a reset time a few days away, in local time.
+fmt_day_time() {
+  local t
+  t="$(date -r "$1" +'%a %-I%p' 2>/dev/null || date -d "@$1" +'%a %-I%p' 2>/dev/null)"
+  printf '%s' "$t" | tr 'APM' 'apm'
+}
 
 # Middle-truncate a string to $2 chars, keeping head and tail around a "…".
 mid_truncate() {
@@ -211,11 +264,40 @@ fi
 # ---------------------------------------------------------------------------
 # 4. Context-window usage %, color-coded.
 # ---------------------------------------------------------------------------
+# Claude Code's used_percentage is not always tokens / window size (on a 1M
+# window it has read 85% at 339k), so the tokens are shown as such and the
+# percentage only picks the color. Falls back to the percentage alone.
 ctx_segment=""
-if [ -n "$ctx_used_pct" ]; then
+if [ -n "$ctx_used_pct" ] || [ -n "$ctx_tokens" ]; then
   ctx_color="$(color_for_pct "$ctx_used_pct")"
-  ctx_int="${ctx_used_pct%%.*}"
-  ctx_segment="${GREY}Ctx:${RESET}${ctx_color}${ctx_int}%${RESET}"
+  tok="$(fmt_tokens "$ctx_tokens")"
+  size="$(fmt_tokens "$ctx_size")"
+  if [ -n "$tok" ] && [ -n "$size" ]; then
+    ctx_segment="${GREY}Ctx:${RESET}${ctx_color}${tok}/${size}${RESET}"
+  elif [ -n "$ctx_used_pct" ]; then
+    ctx_segment="${GREY}Ctx:${RESET}${ctx_color}${ctx_used_pct%%.*}%${RESET}"
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# Prompt cache: minutes until it expires. Stepping away past that costs a full
+# re-read of the context on the next message.
+# ---------------------------------------------------------------------------
+cache_segment=""
+if [ "$cache_warm" = "1" ]; then
+  cexp="${cache_expires_at%%.*}"
+  if [ -n "$cexp" ] && [ -z "${cexp//[0-9]/}" ]; then
+    cleft=$(( (cexp - now_epoch) / 60 ))
+    if [ "$cleft" -le 0 ]; then
+      cache_segment="${RED}cache cold${RESET}"
+    elif [ "$cleft" -le 10 ]; then
+      cache_segment="${GREY}cache ${RESET}${YELLOW}${cleft}m${RESET}"
+    else
+      cache_segment="${GREY}cache ${cleft}m${RESET}"
+    fi
+  fi
+elif [ "$cache_warm" = "0" ]; then
+  cache_segment="${RED}cache cold${RESET}"
 fi
 
 # ---------------------------------------------------------------------------
@@ -254,9 +336,7 @@ if [ -n "$seven_used_pct" ]; then
     now_epoch="$(date +%s)"
     remaining=$(( wresets_int - now_epoch ))
     if [ "$remaining" -gt 86400 ]; then
-      # date -r is the BSD/macOS form; GNU date uses -d @epoch.
-      wdate="$(date -r "$wresets_int" +'%b %-d' 2>/dev/null \
-        || date -d "@$wresets_int" +'%b %-d' 2>/dev/null)"
+      wdate="$(fmt_day_time "$wresets_int")"
       [ -n "$wdate" ] && week_reset_str=" (${wdate})"
     elif [ "$remaining" -gt 0 ]; then
       hrs=$(( remaining / 3600 ))
@@ -264,15 +344,57 @@ if [ -n "$seven_used_pct" ]; then
       week_reset_str=" (${hrs}h${mins}m)"
     fi
   fi
-  week_segment="${GREY}Wk:${RESET}${week_color}${week_int}%${RESET}${GREY}${week_reset_str}${RESET}"
+  week_segment="${GREY}Wk:${RESET}${week_color}${week_int}%${RESET}"
+fi
+
+# Per-model weekly limits from the usage cache ("Fable:5%").
+_tmp="${TMPDIR:-/tmp}"
+USAGE_CACHE="${STATUSLINE_USAGE_CACHE:-${_tmp%/}/claude-pool-cache.json}"
+if [ -z "${STATUSLINE_USAGE_REFRESH+set}" ] && [ -x "$HOME/.claude/chief/bin/pool.sh" ]; then
+  STATUSLINE_USAGE_REFRESH="$HOME/.claude/chief/bin/pool.sh --no-cache"
+fi
+scoped_str=""
+if [ -f "$USAGE_CACHE" ]; then
+  cache_age=$(( now_epoch - $(stat -f %m "$USAGE_CACHE" 2>/dev/null || stat -c %Y "$USAGE_CACHE" 2>/dev/null || echo 0) ))
+  # Older than an hour is too stale to show.
+  if [ "$cache_age" -lt 3600 ] && command -v jq >/dev/null 2>&1; then
+    while IFS=$'\t' read -r sname spct; do
+      [ -z "$sname" ] && continue
+      scolor="$(color_for_pct "$spct")"
+      scoped_str="${scoped_str} ${GREY}${sname}:${RESET}${scolor}${spct}%${RESET}"
+    done < <(jq -r '.limits[]? | select(.kind == "weekly_scoped")
+      | [(.scope.model.display_name // .scope.surface // "scoped"), (.percent // "" | tostring)] | @tsv' \
+      "$USAGE_CACHE" 2>/dev/null)
+  fi
+else
+  cache_age=999999
+fi
+if [ "$cache_age" -gt 300 ] && [ -n "${STATUSLINE_USAGE_REFRESH:-}" ]; then
+  lock="${USAGE_CACHE}.refreshing"
+  lock_age=$(( now_epoch - $(stat -f %m "$lock" 2>/dev/null || stat -c %Y "$lock" 2>/dev/null || echo 0) ))
+  if [ "$lock_age" -gt 120 ]; then
+    touch "$lock" 2>/dev/null
+    ( nohup bash -c "$STATUSLINE_USAGE_REFRESH" >/dev/null 2>&1 & ) 2>/dev/null
+  fi
+fi
+if [ -n "$week_segment" ] || [ -n "$scoped_str" ]; then
+  [ -z "$week_segment" ] && scoped_str="${scoped_str# }"
+  week_segment="${week_segment}${scoped_str}${GREY}${week_reset_str}${RESET}"
 fi
 
 # ---------------------------------------------------------------------------
 # Assemble the final line: join non-empty segments with " | ".
 # ---------------------------------------------------------------------------
-parts=("${CYAN}${model_display}${RESET}" "${BLUE}${dir_display}${RESET}")
+model_str="${CYAN}${model_display}${RESET}"
+[ -n "$effort_level" ] && model_str="${model_str}${GREY}·${effort_level}${RESET}"
+[ "$fast_mode" = "1" ] && model_str="${model_str} ${YELLOW}⚡fast${RESET}"
+
+parts=()
+[ -n "$session_name" ] && parts+=("${BOLD}$(mid_truncate "$session_name" 32)${RESET}")
+parts+=("$model_str" "${BLUE}${dir_display}${RESET}")
 [ -n "$git_segment" ] && parts+=("$git_segment")
 [ -n "$ctx_segment" ] && parts+=("$ctx_segment")
+[ -n "$cache_segment" ] && parts+=("$cache_segment")
 [ -n "$five_segment" ] && parts+=("$five_segment")
 [ -n "$week_segment" ] && parts+=("$week_segment")
 
